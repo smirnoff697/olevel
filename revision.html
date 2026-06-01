@@ -1,0 +1,87 @@
+import yfinance as yf
+import pandas as pd
+import numpy as np
+import requests
+import time
+
+TOKEN = "YOUR_TELEGRAM_BOT_TOKEN"
+CHAT_ID = "YOUR_CHAT_ID"
+
+SYMBOL = "ADSK"
+EMA_PERIOD = 50
+RSI_PERIOD = 14
+
+def send(msg):
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    requests.post(url, data={"chat_id": CHAT_ID, "text": msg})
+
+
+def get_data():
+    df = yf.download(SYMBOL, period="6mo", interval="1d")
+    return df
+
+
+def rsi(series, period=14):
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(period).mean()
+    rs = gain / loss
+    return 100 - (100 / (1 + rs))
+
+
+def compute_signals(df):
+    df["EMA50"] = df["Close"].ewm(span=EMA_PERIOD).mean()
+    df["RSI"] = rsi(df["Close"], RSI_PERIOD)
+
+    df["RSI_UP"] = df["RSI"] > df["RSI"].shift(1)
+
+    latest = df.iloc[-1]
+    prev = df.iloc[-2]
+
+    signals = []
+
+    # 1. EMA cross
+    if latest["Close"] <= latest["EMA50"]:
+        signals.append("⚠️ Price below EMA50 (reversal zone)")
+
+    # 2. RSI reversal
+    if latest["RSI"] < 35 and latest["RSI_UP"]:
+        signals.append("🔵 RSI oversold reversal forming")
+
+    # 3. Strong drop detection
+    drop = (df["Close"].iloc[-5] - latest["Close"]) / df["Close"].iloc[-5]
+    if drop > 0.05:
+        signals.append("🔴 Sharp 5%+ drop detected")
+
+    return signals, latest
+
+
+def run():
+    last_alert = None
+
+    while True:
+        try:
+            df = get_data()
+            signals, latest = compute_signals(df)
+
+            if signals:
+                msg = f"""
+📊 ADSK Trading OS ALERT
+
+Price: {latest['Close']:.2f}
+
+Signals:
+""" + "\n".join(signals)
+
+                if msg != last_alert:
+                    send(msg)
+                    last_alert = msg
+
+            time.sleep(3600)  # check every 1 hour
+
+        except Exception as e:
+            send(f"Bot error: {e}")
+            time.sleep(300)
+
+
+run()
